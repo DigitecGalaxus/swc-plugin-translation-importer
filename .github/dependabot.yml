@@ -8,6 +8,10 @@ updates:
       default-days: 7
     groups:
       github-actions:
+        applies-to: version-updates
+        patterns: ["*"]
+      github-actions-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: cargo
@@ -20,6 +24,13 @@ updates:
       # The swc_core version must match the SWC version of the supported
       # Next.js release. Update it by hand.
       - dependency-name: swc_core
+    groups:
+      cargo:
+        applies-to: version-updates
+        patterns: ["*"]
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: npm
     directory: /
@@ -29,4 +40,8 @@ updates:
       default-days: 7
     groups:
       npm:
+        applies-to: version-updates
+        patterns: ["*"]
+      npm-security:
+        applies-to: security-updates
         patterns: ["*"]
