@@ -1,5 +1,11 @@
 # Changelog
 
+## 7.0.3
+
+### Patch Changes
+
+- 26779c6: Update dependencies
+
 ## 7.0.2
 
 ### Patch Changes
