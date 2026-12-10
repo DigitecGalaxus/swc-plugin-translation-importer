@@ -11,13 +11,70 @@ concurrency:
 permissions: {}
 
 jobs:
-  # Builds the wasm plugin without write or OIDC permissions. It also uses no cache, so that cache poisoning has no effect
-  build:
-    name: Build wasm
+  select-mode:
+    name: Select mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.select-mode.outputs.mode }}
+      publish-plan-artifact-id: ${{ steps.select-mode.outputs.publish-plan-artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - run: pnpm install --frozen-lockfile
+
+      # Gives `version`, `publish` or `none`.
+      - id: select-mode
+        uses: changesets/action/select-mode@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+
+  version:
+    name: Version
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # pushes the "Version Packages" commit with the GitHub API
+      pull-requests: write # opens or updates the "Version Packages" PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          script: pnpm run version
+
+  # Builds the wasm plugin and packs the npm tarball. The job has no write or
+  # OIDC permissions and uses no cache, so that cache poisoning has no effect.
+  pack:
+    name: Pack
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,57 +83,52 @@ jobs:
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
-      - run: cargo build --locked --release --target wasm32-wasip1
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm
-          path: target/wasm32-wasip1/release/swc_plugin_translation_importer.wasm
-          if-no-files-found: error
-          retention-days: 1
-
-  release:
-    name: Release
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: npm
-    permissions:
-      contents: write # changesets pushes the "Version Packages" PR and tags
-      pull-requests: write # changesets opens/updates the "Version Packages" PR
-      id-token: write # OIDC: trusted publishing to npm with provenance, no stored token
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: wasm
-          path: .
+      # Same build as `pnpm run build`. `changeset pack` packs the wasm file
+      # from the repository root and runs no build script.
+      - name: Build wasm plugin
+        run: |
+          cargo build --locked --release --target wasm32-wasip1
+          cp target/wasm32-wasip1/release/swc_plugin_translation_importer.wasm .
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      # No `registry-url`: `pnpm publish` gets its npm token with OIDC and
-      # needs no .npmrc. setup-node v7 sets no NODE_AUTH_TOKEN, so an .npmrc
-      # from `registry-url` would refer to an empty variable.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - run: pnpm install --frozen-lockfile
 
-      # Opens/updates the "Version Packages" PR from pending changesets, and on
-      # merge runs `pnpm run release` (`changeset publish`). `changeset publish`
-      # invokes `pnpm publish`, which performs the OIDC token exchange itself
-      # (pnpm >= 10.12), so there is no NODE_AUTH_TOKEN / NPM_TOKEN here: the
-      # trusted publisher is configured on npmjs.com against this repo.
-      # The action uses `github.token` by default and pushes the release
-      # commit and tag with the GitHub API.
-      - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+      - id: pack
+        uses: changesets/action/pack@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          version-script: pnpm run version
-          publish-script: pnpm run release
+          publish-plan-artifact-id: ${{ needs.select-mode.outputs.publish-plan-artifact-id }}
+
+  # Publishes the tarball from `pack`. No cargo build runs in this job.
+  publish:
+    name: Publish
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: write # pushes the git tag and creates the GitHub release
+      id-token: write # OIDC: trusted publishing to npm with provenance, no stored token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
         env:
           # Skips the `prepublishOnly` build
           pnpm_config_ignore_scripts: "true"
