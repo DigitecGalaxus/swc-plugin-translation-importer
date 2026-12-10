@@ -1,5 +1,11 @@
 # Changelog
 
+## 7.0.2
+
+### Patch Changes
+
+- 4c72c9d: Update the Rust dependencies.
+
 ## 7.0.1
 
 ### Patch Changes
